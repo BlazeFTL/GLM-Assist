@@ -5,37 +5,65 @@ on:
     branches: [ main ]
   workflow_dispatch:
     inputs:
-      version:
-        description: Version (for example 1.1)
-        type: string
-        default: '1.0'
       release:
-        description: Publish GitHub release
+        description: Make release with bumped version
         type: boolean
-        default: true
+        default: false
+      version:
+        description: Version override (optional, for example 2.0.0)
+        type: string
+        default: ''
 
 permissions:
   contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      VERSION: ${{ inputs.version || '1.0' }}
-      RELEASE: ${{ github.event_name == 'push' || inputs.release }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - name: Validate version
+      - name: Resolve version
+        env:
+          OVERRIDE: ${{ inputs.version }}
+          RELEASE: ${{ inputs.release && 'true' || 'false' }}
         run: |
-          VERSION="${VERSION#v}"
-          if ! [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
-            echo "Invalid version: $VERSION"
+          CUR=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          CUR="${CUR#v}"
+          if [ -n "$OVERRIDE" ]; then
+            NEW="${OVERRIDE#v}"
+          elif [ -z "$CUR" ]; then
+            NEW="1.0.0"
+          else
+            if ! [[ "$CUR" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+              echo "Latest release tag is not numeric: $CUR"
+              exit 1
+            fi
+            IFS=. read -r MA MI PA <<< "$CUR"
+            MA=$((10#${MA:-0})); MI=$((10#${MI:-0})); PA=$((10#${PA:-0}))
+            PA=$((PA + 1))
+            if [ "$PA" -gt 9 ]; then PA=0; MI=$((MI + 1)); fi
+            if [ "$MI" -gt 9 ]; then MI=0; MA=$((MA + 1)); fi
+            NEW="$MA.$MI.$PA"
+          fi
+          if ! [[ "$NEW" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "Invalid version: $NEW"
             exit 1
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          if [ "$RELEASE" != "true" ]; then
+            NEW="$NEW-dev.${{ github.run_number }}"
+          fi
+          echo "Version: $NEW (latest release: ${CUR:-none})"
+          echo "VERSION=$NEW" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           java-version: 17
           distribution: temurin
@@ -50,30 +78,27 @@ jobs:
         run: |
           APK="GLM-Assist_V$VERSION.apk"
           mv app/build/outputs/apk/release/app-release.apk "$APK"
-          sha256sum "$APK" | cut -d' ' -f1 > sha256.txt
           echo "APK=$APK" >> "$GITHUB_ENV"
+          echo "SHA256=$(sha256sum "$APK" | cut -d' ' -f1)" >> "$GITHUB_ENV"
 
-      - name: Upload artifact
-        if: env.RELEASE != 'true'
-        uses: actions/upload-artifact@v4
+      - name: Upload APK
+        uses: actions/upload-artifact@v7
         with:
-          name: glmAssist-v${{ env.VERSION }}
           path: ${{ env.APK }}
+          archive: false
+          if-no-files-found: error
 
       - name: Publish release
-        if: env.RELEASE == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: inputs.release
         run: |
           TAG="v$VERSION"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release delete "$TAG" --cleanup-tag --yes
           fi
+          printf 'Version: `%s`\nBuild: `%s`\nCommit: `%s`\nSHA-256: `%s`\n' \
+            "$VERSION" "${{ github.run_number }}" "${{ github.sha }}" "$SHA256" > notes.md
           gh release create "$TAG" "$APK" \
             --target "${{ github.sha }}" \
             --title "GLM-Assist v$VERSION" \
-            --notes "Version: \`$VERSION\`
-          Build: \`${{ github.run_number }}\`
-          Commit: \`${{ github.sha }}\`
-          SHA-256: \`$(cat sha256.txt)\`" \
+            --notes-file notes.md \
             --latest
