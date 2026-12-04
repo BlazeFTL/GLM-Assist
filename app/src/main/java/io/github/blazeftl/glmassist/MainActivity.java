@@ -20,10 +20,13 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -35,6 +38,7 @@ import android.util.Log;
 import android.view.ContextMenu;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.WindowInsetsController;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
@@ -56,9 +60,11 @@ import androidx.webkit.WebViewFeature;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -74,6 +80,10 @@ public class MainActivity extends Activity {
     private static final String START_URL = "https://chat.z.ai/";
     private static final String ORIGIN = "https://chat.z.ai";
     private static final String BRIDGE = "glmAssistDownload";
+    private static final String UI_BRIDGE = "glmAssistUi";
+    private static final String PREFS = "ui";
+    private static final String PREF_BAR = "bar";
+    private static final String BACK_JS = "(function(){try{return !!(globalThis.GA&&GA.blocker&&GA.blocker.back());}catch(e){return false;}})()";
     private static final boolean SPOOF_UA = true;
     private static final int REQ_FILE = 1;
     private static final int REQ_MEDIA = 123;
@@ -84,6 +94,9 @@ public class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileCallback;
     private PermissionRequest pendingMedia;
     private String[] pendingDownload;
+    private String bootScript;
+    private boolean bootViaClient;
+    private int barColor;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -91,13 +104,13 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             setTheme(android.R.style.Theme_DeviceDefault_DayNight);
         }
-        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
         webView = findViewById(R.id.webView);
         registerForContextMenu(webView);
+        applyBars(savedBarColor());
 
         cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -130,9 +143,7 @@ public class MainActivity extends Activity {
                 Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
                 intent.setType("*/*");
-                if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) {
-                    intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-                }
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
                 try {
                     startActivityForResult(intent, REQ_FILE);
                 } catch (ActivityNotFoundException e) {
@@ -163,6 +174,13 @@ public class MainActivity extends Activity {
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                if (bootViaClient && url != null && url.startsWith(ORIGIN)) {
+                    view.evaluateJavascript(bootScript, null);
+                }
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme();
@@ -187,12 +205,19 @@ public class MainActivity extends Activity {
                         String data = message.getData();
                         if (data != null) onBlobReceived(data);
                     });
+            WebViewCompat.addWebMessageListener(webView, UI_BRIDGE, Collections.singleton(ORIGIN),
+                    (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
+                        String data = message.getData();
+                        if (isMainFrame && data != null) onBarColor(data);
+                    });
         }
+        bootScript = "(function(){var revoke=URL.revokeObjectURL;" +
+                "URL.revokeObjectURL=function(u){setTimeout(function(){revoke.call(URL,u);},60000);};})();\n" +
+                readAsset("element_blocker.js") + "\n" + readAsset("glm_ui.js");
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            WebViewCompat.addDocumentStartJavaScript(webView,
-                    "(function(){var revoke=URL.revokeObjectURL;" +
-                    "URL.revokeObjectURL=function(u){setTimeout(function(){revoke.call(URL,u);},60000);};})();",
-                    Collections.singleton(ORIGIN));
+            WebViewCompat.addDocumentStartJavaScript(webView, bootScript, Collections.singleton(ORIGIN));
+        } else {
+            bootViaClient = true;
         }
 
         webView.loadUrl(START_URL);
@@ -207,8 +232,11 @@ public class MainActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_DOWN) {
-            if (webView.canGoBack()) webView.goBack();
-            else finish();
+            webView.evaluateJavascript(BACK_JS, value -> {
+                if ("true".equals(value)) return;
+                if (webView.canGoBack()) webView.goBack();
+                else finish();
+            });
             return true;
         }
         return super.onKeyDown(keyCode, event);
@@ -218,7 +246,7 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent intent) {
         super.onActivityResult(requestCode, resultCode, intent);
         if (requestCode == REQ_FILE && fileCallback != null) {
-            fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, intent));
+            fileCallback.onReceiveValue(parseFiles(resultCode, intent));
             fileCallback = null;
         }
     }
@@ -246,6 +274,80 @@ public class MainActivity extends Activity {
         WebView.HitTestResult result = webView.getHitTestResult();
         if (result.getType() == IMAGE_TYPE && result.getExtra() != null) {
             download(result.getExtra(), null, "image/jpeg");
+        }
+    }
+
+    private static Uri[] parseFiles(int resultCode, Intent intent) {
+        if (resultCode != RESULT_OK || intent == null) return null;
+        ArrayList<Uri> uris = new ArrayList<>();
+        ClipData clip = intent.getClipData();
+        if (clip != null) {
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri != null) uris.add(uri);
+            }
+        }
+        if (uris.isEmpty() && intent.getData() != null) uris.add(intent.getData());
+        return uris.isEmpty() ? null : uris.toArray(new Uri[0]);
+    }
+
+    private int savedBarColor() {
+        boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        return getSharedPreferences(PREFS, MODE_PRIVATE).getInt(PREF_BAR, night ? 0xFF1E1E1E : 0xFFFFFFFF);
+    }
+
+    private void onBarColor(String hex) {
+        int color;
+        try {
+            color = Color.parseColor(hex.trim());
+        } catch (IllegalArgumentException e) {
+            return;
+        }
+        color |= 0xFF000000;
+        if (color == barColor) return;
+        applyBars(color);
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt(PREF_BAR, color).apply();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyBars(int color) {
+        barColor = color;
+        Window window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(color);
+        window.setNavigationBarColor(color);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.setStatusBarContrastEnforced(false);
+            window.setNavigationBarContrastEnforced(false);
+        }
+        ((View) webView.getParent()).setBackgroundColor(color);
+        webView.setBackgroundColor(color);
+        boolean light = (0.299 * Color.red(color) + 0.587 * Color.green(color) + 0.114 * Color.blue(color)) / 255 > 0.6;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                        | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(light ? mask : 0, mask);
+            }
+        } else {
+            View decor = window.getDecorView();
+            int flags = decor.getSystemUiVisibility();
+            int mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            decor.setSystemUiVisibility(light ? flags | mask : flags & ~mask);
+        }
+    }
+
+    private String readAsset(String name) {
+        try (InputStream in = getAssets().open(name); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            Log.e(TAG, "[readAsset] " + name, e);
+            return "";
         }
     }
 
