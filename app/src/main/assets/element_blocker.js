@@ -253,7 +253,7 @@
 *{box-sizing:border-box}
 button{font:inherit;color:inherit;border:0;background:none;padding:0;margin:0;cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 button:active{opacity:.65}
-.fab{position:fixed;top:12px;right:60px;width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;pointer-events:auto;color:var(--ic)}
+.fab{position:fixed;top:12px;right:60px;width:36px;height:36px;border-radius:12px;display:flex;align-items:center;justify-content:center;pointer-events:auto;color:var(--ic)}
 .fab.on{background:var(--acc-s);color:var(--acc)}
 .fab.hide{display:none}
 .layer{position:fixed;inset:0;pointer-events:none}
@@ -348,30 +348,66 @@ textarea.bad{border-color:var(--bad)}
       layer = root.querySelector(".layer");
       fab = root.querySelector(".fab");
       toastEl = root.querySelector(".toast");
-      ["keydown", "keyup", "keypress", "input", "beforeinput", "wheel"].forEach((t) => root.addEventListener(t, (e) => e.stopPropagation()));
+      ["keydown", "keyup", "keypress", "input", "beforeinput", "wheel", "touchmove"].forEach((t) => root.addEventListener(t, (e) => e.stopPropagation()));
     }
     p.appendChild(host);
     return true;
   }
 
-  function covered(x, y, hr) {
-    const top = document.elementsFromPoint(x, y).find((n) => n !== host);
-    if (!top || top === document.documentElement || top === document.body) return false;
-    if (hr.contains(top) || top.contains(hr)) return false;
-    if (top.closest("#sidebar") || top.matches("[class*='bg-[#1E1E1E]']")) return false;
-    if (/mask|backdrop|overlay/i.test(top.getAttribute("class") || "")) return false;
-    for (let n = top; n && n !== document.documentElement; n = n.parentElement) {
-      if (n.contains(hr)) break;
-      if (getComputedStyle(n).position === "fixed") return true;
+  let cx = null;
+  function rgba(color) {
+    if (!cx) {
+      const cv = document.createElement("canvas");
+      cv.width = cv.height = 1;
+      cx = cv.getContext("2d", { willReadFrequently: true });
     }
-    return false;
+    cx.clearRect(0, 0, 1, 1);
+    cx.fillStyle = "#000";
+    cx.fillStyle = color;
+    cx.fillRect(0, 0, 1, 1);
+    return cx.getImageData(0, 0, 1, 1).data;
+  }
+
+  function lightUnder(x, y) {
+    const layers = [];
+    let solid = false;
+    for (const n of document.elementsFromPoint(x, y)) {
+      if (n === host) continue;
+      const d = rgba(getComputedStyle(n).backgroundColor);
+      if (d[3] === 0) continue;
+      layers.push([d[0], d[1], d[2], d[3] / 255]);
+      if (d[3] >= 250) {
+        solid = true;
+        break;
+      }
+    }
+    let c = solid ? null : document.documentElement.classList.contains("dark") ? [31, 32, 36] : [255, 255, 255];
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const l = layers[i];
+      c = c ? [0, 1, 2].map((k) => c[k] * (1 - l[3]) + l[k] * l[3]) : [l[0], l[1], l[2]];
+    }
+    if (!c) return true;
+    return (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255 > 0.55;
+  }
+
+  function seen(n) {
+    if (!n || n === host || n.closest("#sidebar")) return null;
+    const r = n.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < 140 ? r : null;
   }
 
   function anchor() {
-    const nav = document.querySelector("nav.drag-region") || document.querySelector("nav");
+    let nav = null;
+    let nr = null;
+    for (const n of document.querySelectorAll("nav.drag-region, nav")) {
+      const r = seen(n);
+      if (r && r.width > 200) {
+        nav = n;
+        nr = r;
+        break;
+      }
+    }
     if (!nav) return null;
-    const nr = nav.getBoundingClientRect();
-    if (nr.width < 1 || nr.height < 1 || nr.bottom <= 0 || nr.top > 140) return null;
     const zone = nav.querySelector('[data-mobile="true"]');
     let ref = null;
     let left = Infinity;
@@ -386,30 +422,29 @@ textarea.bad{border-color:var(--bad)}
     }
     if (ref) {
       const r = ref.getBoundingClientRect();
-      return { el: ref, left: r.left, mid: r.top + r.height / 2 };
+      return { left: r.left, mid: r.top + r.height / 2 };
     }
-    return { el: nav, left: nr.right - 8, mid: nr.top + nr.height / 2 };
+    return { left: nr.right - 8, mid: nr.top + nr.height / 2 };
   }
 
   function place() {
     if (!fab) return;
-    const size = 32;
+    const size = 36;
     const a = anchor();
-    let top = 8;
-    let right = 8;
-    let show = true;
-    let src = document.documentElement;
+    let top = 6;
+    let right = 12;
     if (a) {
-      top = Math.max(4, Math.min(a.mid - size / 2, innerHeight - 40));
-      right = Math.max(8, Math.min(innerWidth - a.left + 6, innerWidth - 48));
-      show = !covered(innerWidth - right - size / 2, top + size / 2, a.el);
-      src = a.el.querySelector("svg") || a.el;
+      top = Math.max(4, Math.min(a.mid - size / 2, innerHeight - 44));
+      right = Math.max(8, Math.min(innerWidth - a.left + 4, innerWidth - 48));
     }
     fab.style.top = top + "px";
     fab.style.right = right + "px";
-    const c = getComputedStyle(src).color;
-    if (c && c !== "transparent" && !/^rgba\(.*,\s*0\)$/.test(c)) host.style.setProperty("--ic", c);
-    fab.classList.toggle("hide", !show);
+    let light = true;
+    try {
+      light = lightUnder(innerWidth - right - size / 2, top + size / 2);
+    } catch {}
+    host.style.setProperty("--ic", light ? "#1d1d1f" : "#ffffff");
+    fab.classList.remove("hide");
   }
 
   function buildPanel() {
@@ -760,8 +795,13 @@ textarea.bad{border-color:var(--bad)}
   function gate(e) {
     const t = e.type;
     const ui = host && e.composedPath().includes(host);
+    if (t === "focusin" || t === "focusout") {
+      if (ui) e.stopImmediatePropagation();
+      return;
+    }
     if (t === "pointerup" && st.drag) endDrag();
     if (ui) {
+      if (t === "mousedown" && e.composedPath()[0].localName !== "textarea") e.preventDefault();
       if (t === "click") uiClick(e);
       else if (t === "pointerdown") uiDown(e);
       e.stopImmediatePropagation();
@@ -807,7 +847,7 @@ textarea.bad{border-color:var(--bad)}
     load();
     applyRules();
     mount();
-    GATE_EV.forEach((t) => window.addEventListener(t, gate, true));
+    GATE_EV.concat(["focusin", "focusout"]).forEach((t) => window.addEventListener(t, gate, true));
     window.addEventListener("scroll", schedule, { capture: true, passive: true });
     window.addEventListener("resize", () => {
       place();

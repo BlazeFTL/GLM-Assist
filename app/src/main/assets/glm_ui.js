@@ -2,7 +2,7 @@
   if (window.top !== window || globalThis.__glmUi) return;
   globalThis.__glmUi = true;
 
-  const CSS = `#sidebar[data-mobile="true"][data-collapsed="false"] [class*="w-[238px]"]{width:min(78vw,440px)!important}`;
+  const CSS = `#sidebar[data-mobile="true"][data-collapsed="false"] [class*="w-[238px]"]{width:clamp(238px,60vw,420px)!important}`;
   const HEX = (n) => n.toString(16).padStart(2, "0");
   let styleEl = null;
   let cx = null;
