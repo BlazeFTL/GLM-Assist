@@ -390,47 +390,57 @@ textarea.bad{border-color:var(--bad)}
     return (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255 > 0.55;
   }
 
-  function seen(n) {
-    if (!n || n === host || n.closest("#sidebar")) return null;
+  const BTN = 'button,a[href],[role="button"],[role="tab"],[role="menuitem"]';
+  let held = null;
+
+  function scrim(n) {
+    if (!n || n === document.body || n.closest("#sidebar")) return true;
     const r = n.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < 140 ? r : null;
+    return r.width >= innerWidth * 0.9 && r.height >= innerHeight * 0.9 && getComputedStyle(n).position === "fixed";
   }
 
-  function anchor() {
-    let nav = null;
-    let nr = null;
-    for (const n of document.querySelectorAll("nav.drag-region, nav")) {
-      const r = seen(n);
-      if (r && r.width > 200) {
-        nav = n;
-        nr = r;
-        break;
-      }
-    }
-    if (!nav) return null;
-    const zone = nav.querySelector('[data-mobile="true"]');
-    let ref = null;
-    let left = Infinity;
-    if (zone) {
-      for (const b of zone.querySelectorAll("button, a")) {
+  function probe(x, y) {
+    for (const n of document.elementsFromPoint(x, y)) {
+      if (n === host || n === document.documentElement || n === document.body) continue;
+      let b = n.closest("#sidebar") ? null : n.closest(BTN);
+      if (!b && !n.closest("#sidebar") && getComputedStyle(n).cursor === "pointer") b = n;
+      if (b) {
         const r = b.getBoundingClientRect();
-        if (r.width > 0 && r.height > 0 && r.left < left) {
-          left = r.left;
-          ref = b;
-        }
+        if (r.width > 0 && r.width <= 180 && r.height > 0 && r.height <= 64) return { r };
       }
+      return { cover: n };
     }
-    if (ref) {
-      const r = ref.getBoundingClientRect();
-      return { left: r.left, mid: r.top + r.height / 2 };
+    return { cover: document.body };
+  }
+
+  function strip() {
+    let covered = false;
+    for (const y of [24, 18, 30, 38]) {
+      let edge = innerWidth;
+      let mid = 0;
+      for (let x = innerWidth - 2; x > innerWidth * 0.3 && x >= edge - 30; x -= 4) {
+        const p = probe(x, y);
+        if (!p.r) {
+          if (scrim(p.cover)) covered = true;
+          continue;
+        }
+        if (p.r.left < edge) edge = p.r.left;
+        if (!mid) mid = p.r.top + p.r.height / 2;
+      }
+      if (mid && edge < innerWidth - 4) return { left: edge, mid };
     }
-    return { left: nr.right - 8, mid: nr.top + nr.height / 2 };
+    return covered ? { keep: true } : null;
   }
 
   function place() {
     if (!fab) return;
     const size = 36;
-    const a = anchor();
+    let a = null;
+    try {
+      a = strip();
+    } catch {}
+    if (a && a.keep) a = held;
+    held = a;
     let top = 6;
     let right = 12;
     if (a) {

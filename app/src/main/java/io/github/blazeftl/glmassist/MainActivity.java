@@ -83,7 +83,7 @@ public class MainActivity extends Activity {
     private static final String UI_BRIDGE = "glmAssistUi";
     private static final String PREFS = "ui";
     private static final String PREF_BAR = "bar";
-    private static final String BACK_JS = "(function(){try{return !!(globalThis.GA&&GA.blocker&&GA.blocker.back());}catch(e){return false;}})()";
+    private static final String BACK_JS = "(function(c){try{var g=globalThis.GA;if(!g)return false;if(g.blocker&&g.blocker.back())return true;return !!(g.nav&&g.nav.back(c));}catch(e){return false;}})(%s)";
     private static final boolean SPOOF_UA = true;
     private static final int REQ_FILE = 1;
     private static final int REQ_MEDIA = 123;
@@ -232,7 +232,7 @@ public class MainActivity extends Activity {
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_DOWN) {
-            webView.evaluateJavascript(BACK_JS, value -> {
+            webView.evaluateJavascript(String.format(BACK_JS, webView.canGoBack()), value -> {
                 if ("true".equals(value)) return;
                 if (webView.canGoBack()) webView.goBack();
                 else finish();
