@@ -370,10 +370,9 @@ public class MainActivity extends Activity {
     }
 
     private String modUserAgent() {
-        String ua = WebSettings.getDefaultUserAgent(this);
-        int end = ua.indexOf(')');
-        if (end < 0) return ua;
-        return "Mozilla/5.0 (X11; Linux " + System.getProperty("os.arch") + ")" + ua.substring(end + 1);
+        return WebSettings.getDefaultUserAgent(this)
+                .replace("; wv", "")
+                .replaceAll("Version/[\\d.]+\\s", "");
     }
 
     private void download(String url, String contentDisposition, String mimetype) {
