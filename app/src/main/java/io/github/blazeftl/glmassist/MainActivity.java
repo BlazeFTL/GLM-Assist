@@ -38,6 +38,7 @@ import android.util.Log;
 import android.view.ContextMenu;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.WindowInsetsController;
 import android.view.Window;
 import android.view.WindowManager;
@@ -45,6 +46,7 @@ import android.webkit.ConsoleMessage;
 import android.webkit.CookieManager;
 import android.webkit.MimeTypeMap;
 import android.webkit.PermissionRequest;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -83,6 +85,7 @@ public class MainActivity extends Activity {
     private static final String UI_BRIDGE = "glmAssistUi";
     private static final String PREFS = "ui";
     private static final String PREF_BAR = "bar";
+    private static final String STATE_URL = "url";
     private static final String BACK_JS = "(function(c){try{var g=globalThis.GA;if(!g)return false;if(g.blocker&&g.blocker.back())return true;return !!(g.nav&&g.nav.back(c));}catch(e){return false;}})(%s)";
     private static final boolean SPOOF_UA = true;
     private static final int REQ_FILE = 1;
@@ -97,6 +100,8 @@ public class MainActivity extends Activity {
     private String bootScript;
     private boolean bootViaClient;
     private int barColor;
+    private String lastUrl = START_URL;
+    private boolean rendererGone;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -181,6 +186,20 @@ public class MainActivity extends Activity {
             }
 
             @Override
+            public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                if (url != null && url.startsWith(ORIGIN + "/")) lastUrl = url;
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                rendererGone = true;
+                ((ViewGroup) view.getParent()).removeView(view);
+                view.destroy();
+                recreate();
+                return true;
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme();
@@ -220,7 +239,17 @@ public class MainActivity extends Activity {
             bootViaClient = true;
         }
 
-        webView.loadUrl(START_URL);
+        if (savedInstanceState != null) lastUrl = savedInstanceState.getString(STATE_URL, START_URL);
+        if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
+            webView.loadUrl(lastUrl);
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (!rendererGone) webView.saveState(outState);
+        outState.putString(STATE_URL, lastUrl);
     }
 
     @Override
@@ -235,7 +264,7 @@ public class MainActivity extends Activity {
             webView.evaluateJavascript(String.format(BACK_JS, webView.canGoBack()), value -> {
                 if ("true".equals(value)) return;
                 if (webView.canGoBack()) webView.goBack();
-                else finish();
+                else moveTaskToBack(true);
             });
             return true;
         }
